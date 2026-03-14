@@ -37,6 +37,7 @@ def debug(msg):
 
 
 timeout = 0
+return_nxdomain = False
 
 
 def answer_question(data, question):
@@ -57,6 +58,14 @@ class DnsHandler(SocketServer.BaseRequestHandler):
         debug('answering this question:')
         debug(data.__ndr_print__())
 
+        if return_nxdomain:
+            data.operation |= dns.DNS_FLAG_REPLY
+            data.operation |= dns.DNS_RCODE_NXDOMAIN
+            data.ancount = 0
+            data.answers = []
+            debug('returning NXDOMAIN')
+            return ndr.ndr_pack(data)
+
         answer = answer_question(data, data.questions[0])
         if answer is not None:
             data.answers = [answer] * 1
@@ -76,11 +85,16 @@ class DnsHandler(SocketServer.BaseRequestHandler):
         data, socket = self.request
         debug("%s: %s wrote:" % (SERVER_ID, self.client_address[0]))
 
-        global timeout
+        global timeout, return_nxdomain
         m = re.match(br'^timeout\s+([\d.]+)$', data.strip())
         if m:
             timeout = float(m.group(1))
             debug("timing out at %s" % timeout)
+            return
+
+        if data.strip() == b'nxdomain':
+            return_nxdomain = True
+            debug("returning nxdomain")
             return
 
         t = Timer(timeout, self.really_handle, [data, socket])
