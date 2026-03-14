@@ -326,6 +326,7 @@ static WERROR ask_forwarder_recv(
 	struct ask_forwarder_state *state = tevent_req_data(
 		req, struct ask_forwarder_state);
 	struct dns_name_packet *in_packet = state->reply;
+	uint16_t rcode;
 	WERROR err;
 
 	if (tevent_req_is_werror(req, &err)) {
@@ -341,7 +342,25 @@ static WERROR ask_forwarder_recv(
 	*arcount = in_packet->arcount;
 	*additional = talloc_move(mem_ctx, &in_packet->additional);
 
-	return WERR_OK;
+	rcode = in_packet->operation & DNS_RCODE;
+
+	switch (rcode) {
+	case DNS_RCODE_OK:
+		return WERR_OK;
+	case DNS_RCODE_NXDOMAIN:
+		return DNS_ERR(NAME_ERROR);
+	case DNS_RCODE_SERVFAIL:
+		return DNS_ERR(SERVER_FAILURE);
+	case DNS_RCODE_REFUSED:
+		return DNS_ERR(REFUSED);
+	case DNS_RCODE_NOTIMP:
+		return DNS_ERR(NOT_IMPLEMENTED);
+	case DNS_RCODE_FORMERR:
+		return DNS_ERR(FORMAT_ERROR);
+	default:
+		DBG_WARNING("Forwarder returned unexpected rcode %u\n", rcode);
+		return DNS_ERR(SERVER_FAILURE);
+	}
 }
 
 static WERROR add_zone_authority_record(struct dns_server *dns,
@@ -1064,7 +1083,22 @@ static void dns_server_process_query_got_response(struct tevent_req *subreq)
 				  &state->additional, &state->arcount);
 	TALLOC_FREE(subreq);
 
-	/* If you get an error, attempt a different forwarder */
+	/*
+	 * NXDOMAIN is a definitive answer from the forwarder, not a
+	 * failure — do not retry other forwarders, return it directly.
+	 * The records (including SOA in authority section) have already
+	 * been copied and dns_server_process_query_recv() will handle
+	 * NAME_ERROR correctly by preserving them.
+	 */
+	if (W_ERROR_EQUAL(werr, DNS_ERR(NAME_ERROR))) {
+		state->ancount = talloc_array_length(state->answers);
+		state->nscount = talloc_array_length(state->nsrecs);
+		state->arcount = talloc_array_length(state->additional);
+		tevent_req_werror(req, werr);
+		return;
+	}
+
+	/* For other errors, attempt a different forwarder */
 	if (!W_ERROR_IS_OK(werr)) {
 		if (state->forwarders != NULL) {
 			DLIST_REMOVE(state->forwarders, state->forwarders);

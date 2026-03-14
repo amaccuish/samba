@@ -596,5 +596,97 @@ class TestDnsForwarding(DNSTest):
         except socket.timeout:
             self.fail("DNS server is too slow (timeout %s)" % timeout)
 
+    def test_single_forwarder_nxdomain(self):
+        """A forwarder returning NXDOMAIN should be passed through directly."""
+        s = self.start_toy_server(dns_servers[0], 53, 'forwarder1')
+        s.send(b'rcode NXDOMAIN', 0)
+        ad = contact_real_server(server_ip, 53)
+        name = "does-not-exist.example.com"
+        p = self.make_name_packet(dns.DNS_OPCODE_QUERY)
+        questions = []
+
+        q = self.make_name_question(name, dns.DNS_QTYPE_A,
+                                    dns.DNS_QCLASS_IN)
+        questions.append(q)
+
+        self.finish_name_packet(p, questions)
+        p.operation |= dns.DNS_FLAG_RECURSION_DESIRED
+        send_packet = ndr.ndr_pack(p)
+
+        ad.send(send_packet, 0)
+        ad.settimeout(timeout)
+        try:
+            data = ad.recv(0xffff + 2, 0)
+            data = ndr.ndr_unpack(dns.name_packet, data)
+            # Bug 12464: NXDOMAIN from forwarder must be returned, not SERVFAIL
+            self.assert_dns_rcode_equals(data, dns.DNS_RCODE_NXDOMAIN)
+        except socket.timeout:
+            self.fail("DNS server is too slow (timeout %s)" % timeout)
+
+    def test_double_forwarder_first_nxdomain(self):
+        """NXDOMAIN from first forwarder must not cause a retry to second forwarder."""
+        if len(dns_servers) < 2:
+            print("Ignoring test_double_forwarder_first_nxdomain")
+            return
+        s1 = self.start_toy_server(dns_servers[0], 53, 'forwarder1')
+        s2 = self.start_toy_server(dns_servers[1], DNS_PORT2, 'forwarder2')
+        # First forwarder returns NXDOMAIN
+        s1.send(b'rcode NXDOMAIN', 0)
+        ad = contact_real_server(server_ip, 53)
+        name = "does-not-exist.example.com"
+        p = self.make_name_packet(dns.DNS_OPCODE_QUERY)
+        questions = []
+
+        q = self.make_name_question(name, dns.DNS_QTYPE_A,
+                                    dns.DNS_QCLASS_IN)
+        questions.append(q)
+
+        self.finish_name_packet(p, questions)
+        p.operation |= dns.DNS_FLAG_RECURSION_DESIRED
+        send_packet = ndr.ndr_pack(p)
+
+        ad.send(send_packet, 0)
+        ad.settimeout(timeout)
+        try:
+            data = ad.recv(0xffff + 2, 0)
+            data = ndr.ndr_unpack(dns.name_packet, data)
+            # Bug 12464: NXDOMAIN must be returned, not the forwarder2 answer
+            self.assert_dns_rcode_equals(data, dns.DNS_RCODE_NXDOMAIN)
+        except socket.timeout:
+            self.fail("DNS server is too slow (timeout %s)" % timeout)
+
+    def test_double_forwarder_first_servfail_second_nxdomain(self):
+        """SERVFAIL from first forwarder should fall through to second forwarder."""
+        if len(dns_servers) < 2:
+            print("Ignoring test_double_forwarder_first_servfail_second_nxdomain")
+            return
+        s1 = self.start_toy_server(dns_servers[0], 53, 'forwarder1')
+        s2 = self.start_toy_server(dns_servers[1], DNS_PORT2, 'forwarder2')
+        # First forwarder returns SERVFAIL (transient), second returns NXDOMAIN
+        s1.send(b'rcode SERVFAIL', 0)
+        s2.send(b'rcode NXDOMAIN', 0)
+        ad = contact_real_server(server_ip, 53)
+        name = "does-not-exist.example.com"
+        p = self.make_name_packet(dns.DNS_OPCODE_QUERY)
+        questions = []
+
+        q = self.make_name_question(name, dns.DNS_QTYPE_A,
+                                    dns.DNS_QCLASS_IN)
+        questions.append(q)
+
+        self.finish_name_packet(p, questions)
+        p.operation |= dns.DNS_FLAG_RECURSION_DESIRED
+        send_packet = ndr.ndr_pack(p)
+
+        ad.send(send_packet, 0)
+        ad.settimeout(timeout)
+        try:
+            data = ad.recv(0xffff + 2, 0)
+            data = ndr.ndr_unpack(dns.name_packet, data)
+            # SERVFAIL causes retry; second forwarder's NXDOMAIN should come through
+            self.assert_dns_rcode_equals(data, dns.DNS_RCODE_NXDOMAIN)
+        except socket.timeout:
+            self.fail("DNS server is too slow (timeout %s)" % timeout)
+
 
 TestProgram(module=__name__, opts=subunitopts)

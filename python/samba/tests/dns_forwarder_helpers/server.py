@@ -37,6 +37,7 @@ def debug(msg):
 
 
 timeout = 0
+rcode = dns.DNS_RCODE_OK
 
 
 def answer_question(data, question):
@@ -57,12 +58,16 @@ class DnsHandler(SocketServer.BaseRequestHandler):
         debug('answering this question:')
         debug(data.__ndr_print__())
 
-        answer = answer_question(data, data.questions[0])
-        if answer is not None:
-            data.answers = [answer] * 1
-            data.ancount += 1
-            debug('the answer was: ')
-            debug(data.__ndr_print__())
+        if rcode == dns.DNS_RCODE_OK:
+            answer = answer_question(data, data.questions[0])
+            if answer is not None:
+                data.answers = [answer] * 1
+                data.ancount += 1
+                debug('the answer was: ')
+                debug(data.__ndr_print__())
+        else:
+            # Return the requested error rcode with no answer records
+            data.operation = (data.operation & ~dns.DNS_RCODE) | rcode
 
         data.operation |= dns.DNS_FLAG_REPLY
 
@@ -76,11 +81,18 @@ class DnsHandler(SocketServer.BaseRequestHandler):
         data, socket = self.request
         debug("%s: %s wrote:" % (SERVER_ID, self.client_address[0]))
 
-        global timeout
+        global timeout, rcode
         m = re.match(br'^timeout\s+([\d.]+)$', data.strip())
         if m:
             timeout = float(m.group(1))
             debug("timing out at %s" % timeout)
+            return
+
+        m = re.match(br'^rcode\s+(\w+)$', data.strip())
+        if m:
+            rcode_name = m.group(1).decode()
+            rcode = getattr(dns, 'DNS_RCODE_' + rcode_name, dns.DNS_RCODE_OK)
+            debug("rcode set to %s (%d)" % (rcode_name, rcode))
             return
 
         t = Timer(timeout, self.really_handle, [data, socket])
